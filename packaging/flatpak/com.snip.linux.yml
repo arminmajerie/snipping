@@ -1,0 +1,22 @@
+app-id: com.snip.linux
+runtime: org.gnome.Platform
+runtime-version: '46'
+sdk: org.gnome.Sdk
+command: snip
+finish-args:
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --talk-name=org.freedesktop.portal.Desktop
+modules:
+  - name: snip
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 src-tauri/target/release/snip /app/bin/snip
+      - install -Dm644 packaging/flatpak/com.snip.linux.desktop /app/share/applications/com.snip.linux.desktop
+      - install -Dm644 packaging/flatpak/com.snip.linux.metainfo.xml /app/share/metainfo/com.snip.linux.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..

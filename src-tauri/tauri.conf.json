@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Snip",
+  "version": "0.1.0",
+  "identifier": "com.snip.linux",
+  "build": {
+    "beforeDevCommand": "pnpm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      { "label": "main", "title": "Snip — Linux Snipping Tool", "width": 810, "height": 440, "minWidth": 700, "minHeight": 400, "resizable": true, "visible": true },
+      { "label": "overlay", "title": "Snip capture overlay", "url": "index.html", "width": 1, "height": 1, "fullscreen": false, "transparent": true, "decorations": false, "visible": false, "alwaysOnTop": true, "skipTaskbar": true, "resizable": true }
+    ]
+  },
+  "bundle": { "active": true, "targets": "all", "icon": [] }
+}

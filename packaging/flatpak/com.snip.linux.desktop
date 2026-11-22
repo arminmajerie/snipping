@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Snip
+Comment=Local-first Linux screen snipping tool
+Exec=/home/amano/Code/SnippingTool/src-tauri/target/debug/snip
+Icon=/home/amano/Code/SnippingTool/src-tauri/icons/icon.svg
+Terminal=false
+Type=Application
+Categories=Graphics;Utility;
+Keywords=screenshot;snip;OCR;screen;

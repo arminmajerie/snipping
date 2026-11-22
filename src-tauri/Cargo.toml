@@ -1,0 +1,28 @@
+[package]
+name = "snip"
+version = "0.1.0"
+description = "A local-first Linux snipping tool"
+authors = ["Snip contributors"]
+edition = "2021"
+[lib]
+name = "snip_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tray-icon = { version = "0.25.1", features = ["ksni"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+xcap = "0.9"
+arboard = "3"
+base64 = "0.22"
+image = "0.25"
+ashpd = { version = "0.14", default-features = false, features = ["screenshot", "async-io"] }
+url = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+x11rb = { version = "0.13", features = ["render"] }
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

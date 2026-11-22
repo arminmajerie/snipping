@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.snip.linux</id>
+  <name>Snip</name>
+  <summary>Local-first Linux screen snipping tool</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description><p>Capture, annotate, OCR, copy, save, print, share, and record selected regions locally.</p></description>
+  <launchable type="desktop-id">com.snip.linux.desktop</launchable>
+</component>
