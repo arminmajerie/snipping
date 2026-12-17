@@ -1,7 +1,7 @@
 use arboard::Clipboard;
 use ashpd::desktop::{Color, screenshot::{AvailableTargets, Screenshot}};
 use base64::{engine::general_purpose::STANDARD,Engine};
-use image::{imageops, ImageBuffer, ImageReader, Rgba};
+use image::{imageops, ImageBuffer, ImageEncoder, ImageReader, Rgba};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri::{image::Image as TauriImage, menu::{MenuBuilder, MenuEvent, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent}};
@@ -318,6 +318,16 @@ fn capture_freeform(points: &[(i32, i32)]) -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", STANDARD.encode(encoded.into_inner())))
 }
 
+// Encode capture PNGs with fast compression: the default deflate settings
+// spend several seconds on a full multi-monitor desktop, which turns a
+// "3 second delay" into a much longer wait before the overlay appears.
+fn encode_png_fast(image: &ImageBuffer<Rgba<u8>, Vec<u8>>) -> Result<Vec<u8>, String> {
+    let mut bytes = Cursor::new(Vec::new());
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(&mut bytes, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::NoFilter);
+    encoder.write_image(image.as_raw(), image.width(), image.height(), image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())?;
+    Ok(bytes.into_inner())
+}
+
 fn capture_desktop(mode: &str) -> Result<CapturePayload, String> {
     let monitors = Monitor::all().map_err(|e| e.to_string())?;
     if monitors.is_empty() { return Err("No monitors found".into()); }
@@ -335,10 +345,9 @@ fn capture_desktop(mode: &str) -> Result<CapturePayload, String> {
     let (origin_x, origin_y, max_x, max_y) = bounds;
     let mut desktop = ImageBuffer::from_pixel((max_x - origin_x) as u32, (max_y - origin_y) as u32, Rgba([0, 0, 0, 255]));
     for (x, y, image) in captures { imageops::overlay(&mut desktop, &image, (x - origin_x) as i64, (y - origin_y) as i64); }
-    let mut bytes = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(desktop).write_to(&mut bytes, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let bytes = encode_png_fast(&desktop)?;
     let windows = if mode == "window" { Window::all().map_err(|e| e.to_string())?.into_iter().filter_map(|window| { let title = window.title().ok()?; let width = window.width().ok()?; let height = window.height().ok()?; if title.is_empty() || width < 8 || height < 8 { return None; } Some(WindowBox { x: window.x().ok()?, y: window.y().ok()?, width, height, title }) }).collect() } else { Vec::new() };
-    Ok(CapturePayload { data_url: format!("data:image/png;base64,{}", STANDARD.encode(bytes.into_inner())), x: origin_x, y: origin_y, width: (max_x - origin_x) as u32, height: (max_y - origin_y) as u32, mode: mode.to_string(), windows, interval_ms: DEFAULT_GIF_INTERVAL_MS })
+    Ok(CapturePayload { data_url: format!("data:image/png;base64,{}", STANDARD.encode(bytes)), x: origin_x, y: origin_y, width: (max_x - origin_x) as u32, height: (max_y - origin_y) as u32, mode: mode.to_string(), windows, interval_ms: DEFAULT_GIF_INTERVAL_MS })
 }
 fn capture_wayland_portal(app: &AppHandle, mode: &str) -> Result<(), String> {
     let main = app.get_webview_window("main");
@@ -377,6 +386,58 @@ fn begin_capture(app: AppHandle, mode: String, delay: u64, interval_ms: u64) -> 
         if let Some(main) = app.get_webview_window("main") { main.hide().map_err(|e| e.to_string())?; }
         if delay > 0 { thread::sleep(Duration::from_secs(delay)); }
         return capture_wayland_portal(&app, &mode);
+    }
+    // A delayed capture is specifically useful for menus, popovers, and other
+    // transient X11 UI. Those windows own the X11 pointer grab while they are
+    // open, so creating our native grab first dismisses them. Capture the
+    // desktop at the end of the delay, before opening any selection surface,
+    // and let the editor overlay select from that exact desktop image. The
+    // normal zero-delay path remains the native live overlay path.
+    if delay > 0 && matches!(mode.as_str(), "rectangle" | "freeform" | "window") {
+        if let Some(main) = app.get_webview_window("main") { main.hide().map_err(|e| e.to_string())?; }
+        // Reset any stale overlay state before the countdown starts, and clear a
+        // leftover pending payload so the overlay poll cannot resurrect a
+        // previous video selection during the wait.
+        let _ = app.emit("capture-started", ());
+        if let Ok(mut pending) = pending_capture().lock() { pending.take(); }
+        let worker_app = app.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(delay));
+            let result = capture_desktop(&mode);
+            let ui_app = worker_app.clone();
+            let _ = worker_app.run_on_main_thread(move || match result {
+                Ok(payload) => {
+                    // Keep the frozen desktop available to the overlay's
+                    // get_pending_capture poll. WebKit can recreate the overlay
+                    // webview when the window is shown, which drops the
+                    // capture-ready listener; the poll recovers that case.
+                    if let Ok(mut pending) = pending_capture().lock() { *pending = Some(payload.clone()); }
+                    if let Some(overlay) = ui_app.get_webview_window("overlay") {
+                        let _ = overlay.set_fullscreen(false);
+                        if let Err(error) = overlay.show().and_then(|_| overlay.set_always_on_top(true)) {
+                            restore_editor(&ui_app);
+                            let _ = ui_app.emit_to("main", "capture-error", format!("Could not show capture overlay: {error}"));
+                            return;
+                        }
+                        let _ = overlay.set_position(Position::Physical(PhysicalPosition::new(payload.x, payload.y)));
+                        let size = Size::Physical(PhysicalSize::new(payload.width, payload.height));
+                        let _ = overlay.set_size(size.clone());
+                        let _ = overlay.set_size(size);
+                        let _ = overlay.set_focus();
+                        let _ = ui_app.emit("capture-ready", payload.clone());
+                        let _ = overlay.emit("capture-ready", payload);
+                    } else {
+                        restore_editor(&ui_app);
+                        let _ = ui_app.emit_to("main", "capture-error", "Capture overlay is unavailable");
+                    }
+                }
+                Err(error) => {
+                    restore_editor(&ui_app);
+                    let _ = ui_app.emit_to("main", "capture-error", error);
+                }
+            });
+        });
+        return Ok(())
     }
     if matches!(mode.as_str(), "rectangle" | "freeform" | "window") {
         if let Some(main) = app.get_webview_window("main") { main.hide().map_err(|e| e.to_string())?; }
@@ -535,6 +596,7 @@ fn share_image(data_url: String) -> Result<(), String> {
 }
 #[tauri::command]
 fn finish_capture(app: AppHandle, data_url: String) -> Result<(), String> {
+    if let Ok(mut pending) = pending_capture().lock() { pending.take(); }
     copy_image(data_url.clone())?;
     if let Some(overlay) = app.get_webview_window("overlay") { overlay.hide().map_err(|e| e.to_string())?; }
     if let Some(main) = app.get_webview_window("main") { main.show().map_err(|e| e.to_string())?; main.set_focus().map_err(|e| e.to_string())?; }
@@ -783,6 +845,18 @@ mod tests {
         assert!(gif_dimensions(100, 7).is_err());
         assert!(gif_dimensions(u16::MAX as u32 + 1, 100).is_err());
         assert_eq!(gif_dimensions(320, 240).unwrap(), (320, 240));
+    }
+
+    #[test]
+    fn fast_png_encoder_round_trips() {
+        let image = ImageBuffer::from_fn(64, 48, |x, y| Rgba([(x % 256) as u8, (y % 256) as u8, 40, 255]));
+        let bytes = encode_png_fast(&image).expect("fast PNG encode must succeed");
+        let decoded = ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format().expect("PNG format must be detectable")
+            .decode().expect("fast PNG must decode")
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), (64, 48));
+        assert_eq!(decoded.as_raw(), image.as_raw());
     }
 
     #[test]
